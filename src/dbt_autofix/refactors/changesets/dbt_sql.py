@@ -665,7 +665,7 @@ def _serialize_config_macro_call(config_dict: dict, config_source_map: Optional[
             else:
                 v_str = str(v)
             items.append(f"\n    {k}={v_str}")
-        return ", ".join(items)
+        return ",".join(items)
 
 
 def move_custom_config_access_to_meta_sql(content: SQLContent, config: SQLRefactorConfig) -> SQLRuleRefactorResult:

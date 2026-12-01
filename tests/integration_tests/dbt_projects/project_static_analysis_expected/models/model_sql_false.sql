@@ -1,5 +1,5 @@
 {{ config(
-    materialized='view', 
+    materialized='view',
     static_analysis='off'
 ) }}
 

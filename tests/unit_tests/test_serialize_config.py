@@ -9,18 +9,18 @@ from dbt_autofix.refactors.changesets.dbt_sql import _serialize_config_macro_cal
         # Simple string values - should be double quoted
         ({"materialized": "table"}, {}, '\n    materialized="table"'),
         # Multiple configs
-        ({"materialized": "table", "schema": "my_schema"}, {}, '\n    materialized="table", \n    schema="my_schema"'),
+        ({"materialized": "table", "schema": "my_schema"}, {}, '\n    materialized="table",\n    schema="my_schema"'),
         # Boolean values
-        ({"enabled": True, "transient": False}, {}, "\n    enabled=True, \n    transient=False"),
+        ({"enabled": True, "transient": False}, {}, "\n    enabled=True,\n    transient=False"),
         # Integer values
-        ({"partition_by": 5, "threads": 10}, {}, "\n    partition_by=5, \n    threads=10"),
+        ({"partition_by": 5, "threads": 10}, {}, "\n    partition_by=5,\n    threads=10"),
         # List values
         ({"tags": ["tag1", "tag2"]}, {}, "\n    tags=['tag1', 'tag2']"),
         # Simple meta block with string
         (
             {"materialized": "table", "meta": {"custom_key": "custom_value"}},
             {},
-            "\n    materialized=\"table\", \n    meta={'custom_key': 'custom_value'}",
+            "\n    materialized=\"table\",\n    meta={'custom_key': 'custom_value'}",
         ),
         # Meta block with multiple keys
         ({"meta": {"key1": "value1", "key2": "value2"}}, {}, "\n    meta={'key1': 'value1', 'key2': 'value2'}"),
@@ -42,13 +42,13 @@ from dbt_autofix.refactors.changesets.dbt_sql import _serialize_config_macro_cal
         (
             {"materialized": "table", "schema": "var('schema')"},
             {"schema": "var('schema')"},
-            "\n    materialized=\"table\", \n    schema=var('schema')",
+            "\n    materialized=\"table\",\n    schema=var('schema')",
         ),
         # Meta with Jinja preserved from source map
         (
             {"materialized": "table", "meta": {"custom_config": "var('my_var')"}},
             {"custom_config": "var('my_var')"},
-            "\n    materialized=\"table\", \n    meta={'custom_config': var('my_var')}",
+            "\n    materialized=\"table\",\n    meta={'custom_config': var('my_var')}",
         ),
         # Meta with multiple configs from source map
         (
@@ -101,7 +101,7 @@ from dbt_autofix.refactors.changesets.dbt_sql import _serialize_config_macro_cal
             "\n    threshold=var('base', 100) + 50",
         ),
         # Empty meta dict
-        ({"materialized": "table", "meta": {}}, {}, '\n    materialized="table", \n    meta={}'),
+        ({"materialized": "table", "meta": {}}, {}, '\n    materialized="table",\n    meta={}'),
         # Meta with integer value
         ({"meta": {"count": 42}}, {}, "\n    meta={'count': 42}"),
         # Meta with boolean value
@@ -116,7 +116,7 @@ from dbt_autofix.refactors.changesets.dbt_sql import _serialize_config_macro_cal
         (
             {"materialized": "table", "meta": {"hook1": "select 1", "hook2": "select 2"}},
             {"hook1": '"select 1"', "hook2": '"select 2"'},
-            '\n    materialized="table", \n    meta={\'hook1\': "select 1", \'hook2\': "select 2"}',
+            '\n    materialized="table",\n    meta={\'hook1\': "select 1", \'hook2\': "select 2"}',
         ),
         # Single-quoted source value containing double quotes should NOT be converted to double quotes
         (
@@ -142,7 +142,7 @@ def test_serialize_with_none_source_map():
     """Test serialization when source map is None (default parameter)."""
     config_dict = {"materialized": "table", "schema": "my_schema"}
     result = _serialize_config_macro_call(config_dict)
-    expected = '\n    materialized="table", \n    schema="my_schema"'
+    expected = '\n    materialized="table",\n    schema="my_schema"'
     assert result == expected
 
 
@@ -181,6 +181,21 @@ def test_serialize_complex_nested_structure():
     assert "nested_dict" in result
     assert "nested_list" in result
     assert "simple" in result
+
+
+def test_serialize_has_no_trailing_whitespace():
+    """Test that no line of the serialized config call ends with whitespace."""
+    config_dict = {
+        "materialized": "incremental",
+        "unique_key": "order_id",
+        "meta": {"contains_pii": False},
+    }
+    config_source_map = {"materialized": "'incremental'", "unique_key": "'order_id'"}
+    result = _serialize_config_macro_call(config_dict, config_source_map)
+
+    assert result == "\n    materialized='incremental',\n    unique_key='order_id',\n    meta={'contains_pii': False}"
+    for line in result.splitlines():
+        assert line == line.rstrip(), f"Line has trailing whitespace: {line!r}"
 
 
 def test_serialize_quote_preservation():

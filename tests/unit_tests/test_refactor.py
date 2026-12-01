@@ -2979,7 +2979,7 @@ select 1 as id
 select 1 as id
 """
         expected_content = """{{ config(
-    materialized=var("materialization"), 
+    materialized=var("materialization"),
     meta={'custom_config1': 'value1', 'custom_config2': var("custom_var")}
 ) }}
 
@@ -3031,13 +3031,13 @@ select 1 as id
 select 1 as id
 """
         expected_content = """{{ config(
-    materialized='incremental', 
-    unique_key='data_date', 
-    tags=['gsc', 'mapquest'], 
-    persist_docs={"relation": true, "columns": true}, 
-    incremental_strategy='delete+insert', 
-    on_schema_change='append_new_columns', 
-    contract={'enforced': true}, 
+    materialized='incremental',
+    unique_key='data_date',
+    tags=['gsc', 'mapquest'],
+    persist_docs={"relation": true, "columns": true},
+    incremental_strategy='delete+insert',
+    on_schema_change='append_new_columns',
+    contract={'enforced': true},
     meta={'incremental_predicate': "data_date = '{{ var('run_date') }}'"}
 ) }}
 
@@ -3064,8 +3064,8 @@ select 1 as id
 select 1 as id
 """
         expected_content = """{{ config(
-    tags=["monthly"], 
-    snowflake_warehouse=get_warehouse('medium'), 
+    tags=["monthly"],
+    snowflake_warehouse=get_warehouse('medium'),
     meta={'materialization': 'table'}
 ) }}
 
