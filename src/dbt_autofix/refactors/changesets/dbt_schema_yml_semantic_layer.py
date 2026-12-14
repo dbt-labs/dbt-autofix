@@ -740,7 +740,7 @@ def merge_semantic_models_with_model(
         if semantic_model.get("config"):
             semantic_model_block["config"] = semantic_model["config"]
         if semantic_model["name"] != node["name"]:
-            semantic_model_block["name"] = node["name"]
+            semantic_model_block["name"] = semantic_model["name"]
         node["semantic_model"] = semantic_model_block
 
         # Propagate semantic model properties to the model
