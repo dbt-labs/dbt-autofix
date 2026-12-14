@@ -32,7 +32,7 @@ models:
           type: categorical
     semantic_model:
       enabled: true
-      name: order_items
+      name: order_item
     description: |
       Items contatined in each order. The grain of the table is one row per order item.
     agg_time_dimension: ordered_at
