@@ -52,6 +52,19 @@ def _targets(project_dir: Path, profiles_dir: Optional[Path]) -> tuple[Optional[
     return None, []
 
 
+def _last_error(log_file: Path) -> str:
+    """The most telling line of a failed dbt run: the last line that names an error."""
+
+    try:
+        lines = [ln.strip() for ln in log_file.read_text(errors="replace").splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if "error" in line.lower() or "exception" in line.lower():
+            return line[:400]
+    return lines[-1][:400] if lines else ""
+
+
 def _ask(question: str, default: str, yes: bool, choices: Optional[list[str]] = None) -> str:
     if yes:
         return default
@@ -263,9 +276,10 @@ def migrate(
             v1_dbt.run("deps", run_dir / "dbt" / "v1-deps", label="v1-deps")
         baseline = pipeline.compile_baseline()
         if baseline.exit_code != 0:
+            reason = _last_error(Path(baseline.log_file))
             console.print(
-                f"dbt v1 does not compile the dev target today, so there is nothing to compare against. "
-                f"Fix that first. Log: {baseline.log_file}"
+                "dbt v1 does not compile the dev target today, so there is nothing to compare against. "
+                f"Fix that first.\n  {reason}\n  Log: {baseline.log_file}"
             )
             raise typer.Exit(2)
         v2_probe = v2_dbt.run(
