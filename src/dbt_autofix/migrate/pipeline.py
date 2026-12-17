@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
@@ -28,7 +29,7 @@ from dbt_autofix.migrate.state import Blocked, CommitRecord
 from dbt_autofix.verify.compare import compare_targets
 from dbt_autofix.verify.manifest import Manifest
 from dbt_autofix.verify.mask import Masker
-from dbt_autofix.verify.models import CompileRun, NodeResult, Report
+from dbt_autofix.verify.models import CompileRun, NodeResult, Report, SystematicDifference
 from dbt_autofix.verify.progress import Progress
 from dbt_autofix.verify.report import render_markdown, write_json
 from dbt_autofix.verify.runner import CompileSpec, run_compile
@@ -36,6 +37,7 @@ from dbt_autofix.verify.runner import CompileSpec, run_compile
 BRANCH_PREFIX = "dbt-autofix/v2"
 MAX_TASKS_PER_PHASE = 200
 MAX_PROBLEMS_IN_PROMPT = 30
+SHARED_MIN_NODES = 3
 
 
 class Pipeline:
@@ -222,9 +224,10 @@ class Pipeline:
         report = compare_targets(
             Path(baseline.target_path),
             Path(v2_run.target_path),
-            Masker.build(),
+            Masker.build(replacements=self.st.verify_replacements),
             progress,
             compiles=[baseline, v2_run],
+            expect_location_change=bool(self.st.verify_replacements),
             v1_label=f"original project on v1 ({self.v1.target or 'default target'})",
             v2_label=f"migrated project on v2 ({self.v2.target or 'default target'}, static analysis {static_analysis})",
         )
@@ -244,6 +247,11 @@ class Pipeline:
         while tasks < MAX_TASKS_PER_PHASE:
             report = self.run_verify(f"{phase}-{tasks:03d}", static_analysis)
             files = _node_files(Path(report.compiles[1].target_path))
+            shared = self._shared_difference(report)
+            if shared is not None:
+                self._shared_task(phase, tasks, static_analysis, shared, report)
+                tasks += 1
+                continue
             open_nodes = [
                 n
                 for n in report.nodes
@@ -274,6 +282,59 @@ class Pipeline:
             attempt(self.bench, task, check)
             tasks += 1
         self._finish_phase(phase)
+
+    def _shared_difference(self, report: Report) -> Optional[SystematicDifference]:
+        """The most common schema or database rename shared by several nodes and not yet handled.
+
+        Counted here rather than taken from the verify report, whose threshold is for large projects: in a migration
+        even a few nodes sharing one rename are one cause, and one agent task.
+        """
+
+        counts: Counter[tuple[str, str, str]] = Counter()
+        for r in report.nodes:
+            seen = set()
+            for m in r.manifest_differences:
+                if m.field in ("schema", "database") and isinstance(m.v1, str) and isinstance(m.v2, str):
+                    seen.add((m.field, m.v1, m.v2))
+            counts.update(seen)
+        for (field_, v1, v2), n in counts.most_common():
+            if n < SHARED_MIN_NODES:
+                break
+            d = SystematicDifference(field=field_, v1=v1, v2=v2, nodes=n)
+            group = _shared_group(d)
+            if group not in self.st.blocked and group not in self.st.accepted_differences:
+                return d
+        return None
+
+    def _shared_task(self, phase: str, n: int, static_analysis: str, d: SystematicDifference, report: Report) -> None:
+        group = _shared_group(d)
+        examples = [r.unique_id for r in report.nodes if any(m.field == d.field for m in r.manifest_differences)][:10]
+        problems = (
+            f"On {d.nodes} nodes, the {d.field} name is {d.v1!r} on dbt v1 (original project) but {d.v2!r} on dbt v2 "
+            f"(migrated project), compiled against the same target. Examples: {', '.join(examples)}.\n"
+            "Every SQL reference to those relations differs the same way, so this one cause hides any other "
+            "difference. Look at how the project names schemas and databases (generate_schema_name, "
+            "generate_database_name, the profile, env_var() calls) and what sets each input on each engine."
+        )
+        goal = (
+            "dbt v2 already compiles. If the project itself names relations differently on v2, fix it so both engines "
+            "agree. If the difference comes only from the environment, for example an environment variable that a "
+            "dbt v1 plugin or the job sets but nothing sets for dbt v2, change nothing and reply with status "
+            '"expected", naming exactly what sets the value and what production must set when it runs dbt v2.'
+        )
+        task = Task(phase=phase, group=group, problems=problems, goal=goal)
+
+        def check() -> CheckResult:
+            again = self.run_verify(f"{phase}-{n:03d}-check", static_analysis)
+            if any(_shared_group(x) == group for x in [self._shared_difference(again)] if x is not None):
+                return CheckResult(False, f"{d.field} still differs on many nodes")
+            return self.v1_compiles()
+
+        attempt(self.bench, task, check)
+        if group in self.st.accepted_differences:
+            self.st.verify_replacements.append(f"{d.v1}={d.v2}")
+            self.bench.save()
+            self.log.log(f"[{phase}] comparing with {d.v1} read as {d.v2} from now on (accepted after review)")
 
     # --- the run -------------------------------------------------------------------------------------------------
 
@@ -345,6 +406,10 @@ def _node_files(target_path: Path) -> dict[str, str]:
     except (OSError, ValueError):
         return {}
     return {uid: n.get("original_file_path", "") for uid, n in nodes.items()}
+
+
+def _shared_group(d: SystematicDifference) -> str:
+    return f"verify-shared:{d.field}:{d.v1}->{d.v2}"
 
 
 def _verify_group(node: NodeResult, files: dict[str, str]) -> str:

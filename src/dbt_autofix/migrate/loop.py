@@ -87,7 +87,9 @@ class Workbench:
         return result
 
     def changed(self) -> list[str]:
-        return [p for p in self.git.changed_files() if not p.startswith(self.ignore_prefixes)]
+        """Changes this run made: the run's own folder and changes that were there before it started are left out."""
+        before = set(self.state.preexisting_changes)
+        return [p for p in self.git.changed_files() if not p.startswith(self.ignore_prefixes) and p not in before]
 
     def outside_project(self, paths: list[str]) -> list[str]:
         root = self.git.root.resolve()

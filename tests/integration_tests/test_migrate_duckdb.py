@@ -31,7 +31,9 @@ FAKE_AGENT = textwrap.dedent(
         print(json.dumps({"approve": True, "issues": []}))
         sys.exit(0)
     target = Path("models/marts/capped.sql")
-    if "model.jaffle_verify.capped" in prompt and "ORIGINAL project" in prompt:
+    if "names relations differently" in prompt:
+        print(json.dumps({"status": "expected", "summary": "JAFFLE_SUFFIX is set only in the v1 job; set it for v2."}))
+    elif "model.jaffle_verify.capped" in prompt and "ORIGINAL project" in prompt:
         print(json.dumps({"status": "expected", "summary": "DuckDB casts '100' to the same decimal as 100."}))
     elif "dbt0209" in prompt and target.exists():
         target.write_text(target.read_text().replace("'100'", "100"))
@@ -70,7 +72,7 @@ def broken_project(tmp_path, monkeypatch):
     return project
 
 
-def _migrate(project: Path, *extra: str):
+def _migrate(project: Path, *extra: str, v1_cmd: str = V1_CMD):
     agent = f"{sys.executable} {project.parent / 'fake_agent.py'} {{prompt_file}} {{mode}}"
     return CliRunner().invoke(
         app,
@@ -81,7 +83,7 @@ def _migrate(project: Path, *extra: str):
             "--profiles-dir",
             str(project),
             "--v1-cmd",
-            V1_CMD,
+            v1_cmd,
             "--v2-cmd",
             "dbt",
             "--agent-cmd",
@@ -142,3 +144,26 @@ def test_staged_mode_pauses_after_autofix_then_resumes(broken_project):
     state = json.loads((run_dir / "state.json").read_text())
     assert state["outcome"] == "done"
     assert "phase autofix already done; skipping" in (run_dir / "progress.log").read_text()
+
+
+def test_shared_schema_difference_is_one_task_and_unmasks_the_rest(broken_project):
+    # Like a dbt v1 plugin that sets an env var the project's schema naming reads: only v1 gets the suffix.
+    (broken_project / "macros" / "generate_schema_name.sql").write_text(
+        "{% macro generate_schema_name(custom_schema_name, node) -%}\n"
+        "{{ target.schema }}{{ env_var('JAFFLE_SUFFIX', '') }}\n"
+        "{%- endmacro %}\n"
+    )
+    _git(broken_project, "add", "-A")
+    _git(broken_project, "commit", "-q", "-m", "schema suffix from the environment")
+
+    result = _migrate(broken_project, v1_cmd=f"env JAFFLE_SUFFIX=_main {V1_CMD}")
+    run_dir = broken_project / ".dbt-autofix" / "migrate"
+    assert result.exit_code == 0, result.output + (run_dir / "progress.log").read_text()
+    state = json.loads((run_dir / "state.json").read_text())
+    shared = [g for g in state["accepted_differences"] if g.startswith("verify-shared:schema:")]
+    assert len(shared) == 1, state["accepted_differences"]
+    assert state["verify_replacements"] == ["dev_main=dev"]
+    # After the shared cause is accepted, the one real per-node difference still surfaces and is handled.
+    assert "verify:model.jaffle_verify.capped" in state["accepted_differences"]
+    log = (run_dir / "progress.log").read_text()
+    assert "comparing with dev_main read as dev from now on" in log

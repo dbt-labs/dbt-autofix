@@ -75,6 +75,11 @@ class State(BaseModel):
     attempts: dict[str, int] = Field(default_factory=dict)
     blocked: dict[str, Blocked] = Field(default_factory=dict)
     accepted_differences: dict[str, str] = Field(default_factory=dict)
+    verify_replacements: list[str] = Field(default_factory=list)
+    """OLD=NEW names applied to the v1 side before comparing, from shared differences accepted after review
+    (e.g. a schema suffix only v1's environment sets), so the real per-node differences show through."""
+    preexisting_changes: list[str] = Field(default_factory=list)
+    """Uncommitted changes outside the project when the run started: never committed, never rolled back."""
     upstream_issues: list[UpstreamIssue] = Field(default_factory=list)
     commits: list[CommitRecord] = Field(default_factory=list)
     agent_calls: int = 0

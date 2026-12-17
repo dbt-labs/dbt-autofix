@@ -149,9 +149,19 @@ def migrate(
     own_dir = run_dir.parent.relative_to(git.root.resolve()).as_posix()  # e.g. ".dbt-autofix" or "proj/.dbt-autofix"
     git.exclude_locally(f"/{own_dir}/")
     ignore = (f"{own_dir}/",)
-    if not git.is_clean(ignore):
-        console.print("Commit or stash your changes first: the run commits fixes and rolls back failed attempts.")
+    project_rel = project_dir.relative_to(git.root.resolve()).as_posix()
+    inside = "" if project_rel == "." else f"{project_rel}/"
+    dirty = [p for p in git.changed_files() if not p.startswith(ignore)]
+    dirty_inside = [p for p in dirty if p.startswith(inside)]
+    dirty_outside = [p for p in dirty if not p.startswith(inside)]
+    if dirty_inside:
+        console.print(
+            "Commit or stash your changes in the project first: the run commits fixes and rolls back failed "
+            f"attempts. Uncommitted: {', '.join(dirty_inside[:5])}"
+        )
         raise typer.Exit(2)
+    if dirty_outside:
+        console.print(f"Leaving {len(dirty_outside)} uncommitted change(s) outside the project alone.")
 
     run_dir.mkdir(parents=True, exist_ok=True)
     progress = Progress(run_dir / "progress.log")
@@ -209,6 +219,7 @@ def migrate(
             base_commit=git.head(),
             v1_command=v1,
             v2_command=v2,
+            preexisting_changes=dirty_outside,
             agent=agent_cmd or agent_name,
             answers=answers,
             single_branch=branch,

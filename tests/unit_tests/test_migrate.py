@@ -288,3 +288,15 @@ def test_edits_outside_the_project_are_discarded(tmp_path):
     outcome = attempt(bench, TASK, lambda: CheckResult(True))
     assert not outcome.committed
     assert (repo / "a.sql").read_text() == "select 1\n"
+
+
+def test_changes_that_predate_the_run_are_never_touched(tmp_path):
+    agent = ScriptedAgent(tmp_path, reviews=[True, True])
+    bench = _bench(tmp_path, agent)
+    (tmp_path / "mine.txt").write_text("uncommitted, not ours\n")
+    bench.state.preexisting_changes = ["mine.txt"]
+    outcome = attempt(bench, TASK, lambda: CheckResult(False, "fail on purpose"))
+    assert outcome.retry
+    assert (tmp_path / "mine.txt").read_text() == "uncommitted, not ours\n"  # not rolled back
+    attempt(bench, TASK, lambda: CheckResult(True))
+    assert "mine.txt" in bench.git.changed_files()  # not committed either
