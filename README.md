@@ -138,6 +138,52 @@ Running with `--dry-run`/`d` will output what changes would have been triggered 
 
 Running with `--behavior-changes` will run the _subset_ of fixes that would resolve deprecations that require a behavior change. Refer to the coverage tables above to determine which deprecations require behavior changes.
 
+### `migrate` - hands-off migration to dbt v2 with your coding agent
+
+`dbt-autofix migrate` takes a dbt v1 project to dbt v2 and needs no one after a few kickoff questions. It is a plain
+script that owns the loop, git, dbt and verification, and calls whichever coding-agent CLI you have for the steps
+that need judgment: Claude Code (`claude`), Codex (`codex`), OpenCode (`opencode`), Antigravity (`agy`), or any
+other through `--agent-cmd`.
+
+```mermaid
+flowchart LR
+    A[autofix<br/>deterministic] --> B[v2 compiles<br/>static analysis off]
+    B --> C[verify<br/>vs original on v1]
+    C --> D[static analysis<br/>strict]
+    D --> E[final verify]
+```
+
+Each phase repeats the same loop for every group of problems (same error code in the same file):
+
+1. an agent implements a fix (agents only edit files; they never run git or dbt),
+2. two separate agent calls review the diff, told to assume it is wrong,
+3. a fixer applies their feedback,
+4. the script checks: the problems are gone, nothing new broke in the edited files, and dbt v1 still compiles,
+5. only then it commits just those files. Otherwise it rolls back, retries, and after `--max-attempts` sets the
+   group aside for a person and moves on.
+
+Verify compares the migrated project on v2 with the **original** project on v1 (compiled once before any change), so
+a fix that changes what a model computes is caught. The agent must then fix it or explain why it is expected, and
+the reviewers must agree.
+
+```bash
+dbt-autofix migrate --path .                    # asks a few questions, shows an estimate, then runs
+dbt-autofix migrate --branch try-v2 --yes       # every commit on one local branch, no questions
+dbt-autofix migrate --mode staged               # pause after the v1-compatible fixes so they can merge first
+dbt-autofix migrate                             # rerun to resume a stopped or paused run
+```
+
+- It only commits to local branches (one stacked branch per phase, or one with `--branch`). It never pushes or
+  opens pull requests unless you pass `--open-pr`.
+- Kickoff asks: staged or straight to v2, the dev target, the prod target, how production runs today, and the static
+  analysis goal (strict by default). Pass them as flags to skip the questions.
+- A dbt v2 static-analysis bug is not worked around: that node gets static analysis off with the issue linked, and
+  the report lists the issues to upvote.
+- Progress: `.dbt-autofix/migrate/progress.log`. State: `state.json` next to it. Every agent prompt and reply is kept
+  under `agents/`. The final report is `MIGRATION_REPORT.md`. The folder is excluded from git locally.
+- It can be expensive on a large project: the estimate before starting counts problem groups, and the log tracks
+  calls, time and, when the agent reports it, cost.
+
 ### `verify` - check that v2 compiles the same SQL as v1
 
 `dbt-autofix verify run` compiles the project on dbt v1 and on dbt v2, then classifies every node:

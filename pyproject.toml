@@ -55,6 +55,10 @@ metadata = false
 [tool.hatch.build.targets.wheel]
 packages = ["src/dbt_autofix", "pre_commit_hooks"]
 
+# Agent guidance used by `dbt-autofix migrate`
+[tool.hatch.build.targets.wheel.force-include]
+"manual_fixes" = "dbt_autofix/manual_fixes"
+
 [tool.hatch.metadata.hooks.uv-dynamic-versioning]
 dependencies = [
     "pyyaml>=6.0.2 ; python_version >= '3.13'",

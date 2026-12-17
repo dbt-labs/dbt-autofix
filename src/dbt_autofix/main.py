@@ -11,6 +11,7 @@ from typing_extensions import Annotated
 from dbt_autofix.dbt_api import update_jobs
 from dbt_autofix.duplicate_keys import find_duplicate_keys, print_duplicate_keys
 from dbt_autofix.fields_properties_configs import print_matrix
+from dbt_autofix.migrate.cli import migrate as migrate_command
 from dbt_autofix.package_upgrade import (
     PackageUpgradeResult,
     PackageVersionUpgradeResult,
@@ -219,6 +220,8 @@ def jobs(
         behavior_change,
     )
 
+
+app.command(name="migrate")(migrate_command)
 
 app.add_typer(
     verify_app,
