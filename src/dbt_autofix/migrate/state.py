@@ -47,6 +47,23 @@ class UpstreamIssue(BaseModel):
     issue_url: Optional[str] = None
 
 
+class Decision(BaseModel):
+    """One reviewed answer the run reuses for every later problem it covers, instead of asking an agent again.
+
+    It covers a problem when the error code matches (if given) and `match` appears in the problem's text (if given).
+    """
+
+    id: str
+    status: Literal["needs_human", "expected"]
+    code: Optional[str] = None
+    match: Optional[str] = None
+    reason: str
+    phase: str
+    source_group: str
+    covered: list[str] = Field(default_factory=list)
+    """Groups this decision answered without an agent call."""
+
+
 class CommitRecord(BaseModel):
     sha: str
     phase: str
@@ -81,6 +98,8 @@ class State(BaseModel):
     preexisting_changes: list[str] = Field(default_factory=list)
     """Uncommitted changes outside the project when the run started: never committed, never rolled back."""
     upstream_issues: list[UpstreamIssue] = Field(default_factory=list)
+    decisions: list[Decision] = Field(default_factory=list)
+    """Reviewed answers that cover a whole kind of problem, reused so no agent pays to rediscover them."""
     commits: list[CommitRecord] = Field(default_factory=list)
     agent_calls: int = 0
     agent_seconds: float = 0.0

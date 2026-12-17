@@ -38,6 +38,11 @@ BRANCH_PREFIX = "dbt-autofix/v2"
 MAX_TASKS_PER_PHASE = 200
 MAX_PROBLEMS_IN_PROMPT = 30
 SHARED_MIN_NODES = 3
+LOWER_LEVEL = {"strict": "baseline", "baseline": "off"}
+
+
+class VerifyCompileFailed(RuntimeError):
+    """dbt v2 did not compile the project for verify."""
 
 
 class Pipeline:
@@ -144,21 +149,29 @@ class Pipeline:
     def compile_loop(self, phase: str, number: int, static_analysis: str, goal: str) -> None:
         self._start_phase(phase, number)
         tasks = 0
+        problems: Optional[list[Problem]] = None
         while tasks < MAX_TASKS_PER_PHASE:
-            problems = self.v2_problems(static_analysis)
+            fresh = problems is None
+            if problems is None:  # only a commit changes the tree; a block or a rollback leaves it as it was
+                problems = self.v2_problems(static_analysis)
             groups: dict[str, list[Problem]] = {}
             for p in problems:
                 groups.setdefault(p.group, []).append(p)
-            open_groups = [g for g in sorted(groups) if g not in self.st.blocked]
-            self.log.log(
-                f"[{phase}] dbt v2 (static analysis {static_analysis}): {len(problems)} problems in {len(groups)} "
-                f"groups, {len(open_groups)} still to try"
-            )
-            if not open_groups:
+            open_tasks = [
+                t
+                for t in (_compile_task(phase, g, groups[g], goal) for g in sorted(groups) if g not in self.st.blocked)
+                if self.bench.answer_from_decision(t) is None
+            ]
+            if fresh:
+                self.log.log(
+                    f"[{phase}] dbt v2 (static analysis {static_analysis}): {len(problems)} problems in "
+                    f"{len(groups)} groups, {len(open_tasks)} still to try"
+                )
+            if not open_tasks:
                 break
-            group = open_groups[0]
+            task = open_tasks[0]
+            group = task.group
             before = {p.fingerprint for p in groups[group]}
-            task = Task(phase=phase, group=group, problems=_describe(groups[group]), goal=goal)
 
             def check(group: str = group, before: set[str] = before) -> CheckResult:
                 after = self.v2_problems(static_analysis)
@@ -173,7 +186,8 @@ class Pipeline:
                     )
                 return self.v1_compiles()
 
-            attempt(self.bench, task, check)
+            if attempt(self.bench, task, check).committed:
+                problems = None
             tasks += 1
         if tasks >= MAX_TASKS_PER_PHASE:
             self.log.log(f"[{phase}] stopped after {MAX_TASKS_PER_PHASE} attempts; the rest are left for a person")
@@ -220,7 +234,7 @@ class Pipeline:
             self.v2.vars_,
         )
         if v2_run.exit_code != 0:
-            raise RuntimeError(f"verify compile failed on dbt v2; see {v2_run.log_file}")
+            raise VerifyCompileFailed(f"verify compile failed on dbt v2; see {v2_run.log_file}")
         report = compare_targets(
             Path(baseline.target_path),
             Path(v2_run.target_path),
@@ -244,44 +258,73 @@ class Pipeline:
     def verify_loop(self, phase: str, number: int, static_analysis: str) -> None:
         self._start_phase(phase, number)
         tasks = 0
+        report: Optional[Report] = None
+        goal = (
+            "dbt v2 already compiles. This node's compiled SQL (or settings) on dbt v2 differs from what the "
+            "ORIGINAL project, before this migration, compiled to on dbt v1. Make the migrated project produce "
+            "the same result on v2 as the original did on v1. If the difference is expected and "
+            "harmless (for example it depends on warehouse state or the target, or both forms mean the same), "
+            'change nothing and reply with status "expected" and the reason.'
+        )
         while tasks < MAX_TASKS_PER_PHASE:
-            report = self.run_verify(f"{phase}-{tasks:03d}", static_analysis)
+            if report is None:  # only a commit or a new accepted rename changes what verify would say
+                report, static_analysis = self._verify_at_best_level(f"{phase}-{tasks:03d}", static_analysis)
             files = _node_files(Path(report.compiles[1].target_path))
             shared = self._shared_difference(report)
             if shared is not None:
                 self._shared_task(phase, tasks, static_analysis, shared, report)
+                report = None
                 tasks += 1
                 continue
-            open_nodes = [
-                n
-                for n in report.nodes
-                if n.verdict.escalate
-                and _verify_group(n, files) not in self.st.blocked
-                and _verify_group(n, files) not in self.st.accepted_differences
+            open_tasks = [
+                t
+                for t in (
+                    Task(phase=phase, group=_verify_group(n, files), problems=_describe_node(n, files), goal=goal)
+                    for n in report.nodes
+                    if n.verdict.escalate
+                    and _verify_group(n, files) not in self.st.blocked
+                    and _verify_group(n, files) not in self.st.accepted_differences
+                )
+                if self.bench.answer_from_decision(t) is None
             ]
-            if not open_nodes:
+            if not open_tasks:
                 break
-            node = open_nodes[0]
-            group = _verify_group(node, files)
-            goal = (
-                "dbt v2 already compiles. This node's compiled SQL (or settings) on dbt v2 differs from what the "
-                "ORIGINAL project, before this migration, compiled to on dbt v1. Make the migrated project produce "
-                "the same result on v2 as the original did on v1. If the difference is expected and "
-                "harmless (for example it depends on warehouse state or the target, or both forms mean the same), "
-                'change nothing and reply with status "expected" and the reason.'
-            )
-            task = Task(phase=phase, group=group, problems=_describe_node(node, files), goal=goal)
+            task = open_tasks[0]
+            node = next(n for n in report.nodes if _verify_group(n, files) == task.group)
 
-            def check(uid: str = node.unique_id) -> CheckResult:
-                again = self.run_verify(f"{phase}-{tasks:03d}-check", static_analysis)
+            def check(uid: str = node.unique_id, static_analysis: str = static_analysis) -> CheckResult:
+                try:
+                    again = self.run_verify(f"{phase}-{tasks:03d}-check", static_analysis)
+                except VerifyCompileFailed as e:
+                    return CheckResult(False, str(e))
                 still = next((n for n in again.nodes if n.unique_id == uid), None)
                 if still is not None and still.verdict.escalate:
                     return CheckResult(False, f"{uid} is still {still.verdict.value}")
                 return self.v1_compiles()
 
-            attempt(self.bench, task, check)
+            if attempt(self.bench, task, check).committed:
+                report = None
             tasks += 1
         self._finish_phase(phase)
+
+    def _verify_at_best_level(self, label: str, static_analysis: str) -> tuple[Report, str]:
+        """Verify at the wanted static analysis level, or the highest lower one dbt v2 compiles at.
+
+        Problems set aside for a person can leave v2 unable to compile at the goal level; verify still has to run.
+        """
+
+        while True:
+            try:
+                return self.run_verify(label, static_analysis), static_analysis
+            except VerifyCompileFailed as e:
+                lower = LOWER_LEVEL.get(static_analysis)
+                if lower is None:
+                    raise
+                self.log.log(
+                    f"dbt v2 does not compile with static analysis {static_analysis} ({e}); "
+                    f"verifying with static analysis {lower} instead"
+                )
+                static_analysis = lower
 
     def _shared_difference(self, report: Report) -> Optional[SystematicDifference]:
         """The most common schema or database rename shared by several nodes and not yet handled.
@@ -325,7 +368,10 @@ class Pipeline:
         task = Task(phase=phase, group=group, problems=problems, goal=goal)
 
         def check() -> CheckResult:
-            again = self.run_verify(f"{phase}-{n:03d}-check", static_analysis)
+            try:
+                again = self.run_verify(f"{phase}-{n:03d}-check", static_analysis)
+            except VerifyCompileFailed as e:
+                return CheckResult(False, str(e))
             if any(_shared_group(x) == group for x in [self._shared_difference(again)] if x is not None):
                 return CheckResult(False, f"{d.field} still differs on many nodes")
             return self.v1_compiles()
@@ -398,6 +444,16 @@ def _describe(problems: list[Problem]) -> str:
     if len(problems) > MAX_PROBLEMS_IN_PROMPT:
         lines.append(f"- ... and {len(problems) - MAX_PROBLEMS_IN_PROMPT} more of the same kind")
     return "\n".join(lines)
+
+
+def _compile_task(phase: str, group: str, problems: list[Problem], goal: str) -> Task:
+    return Task(
+        phase=phase,
+        group=group,
+        problems=_describe(problems),
+        goal=goal,
+        items=[(p.code or p.name, p.message) for p in problems],
+    )
 
 
 def _node_files(target_path: Path) -> dict[str, str]:

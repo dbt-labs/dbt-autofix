@@ -5,10 +5,12 @@ from pathlib import Path
 import pytest
 
 from dbt_autofix.migrate.agents import Agent, AgentResult, extract_json
-from dbt_autofix.migrate.dbt import Problem, parse_problems
+from dbt_autofix.migrate.dbt import DbtCommand, Problem, parse_problems
 from dbt_autofix.migrate.gitops import Git
-from dbt_autofix.migrate.loop import CheckResult, Task, Workbench, attempt
+from dbt_autofix.migrate.loop import CheckResult, Task, Workbench, attempt, covers, norm_code
+from dbt_autofix.migrate.pipeline import Pipeline, VerifyCompileFailed
 from dbt_autofix.migrate.prompts import guides, implement, review
+from dbt_autofix.migrate.report import render
 from dbt_autofix.migrate.state import Answers, State
 from dbt_autofix.verify.progress import Progress
 
@@ -184,19 +186,22 @@ class ScriptedAgent:
 
     name = "scripted"
 
-    def __init__(self, project: Path, reviews: list[bool], status: str = "fixed", edit: bool = True):
+    def __init__(self, project: Path, reviews: list[bool], status: str = "fixed", edit: bool = True, applies_to=None):
         self.project, self.reviews, self.status, self.edit = project, list(reviews), status, edit
+        self.applies_to = applies_to
         self.calls: list[str] = []
+        self.prompts: list[str] = []
 
     def run(self, prompt, cwd, mode, log_dir, label):
         self.calls.append(label.split("-", 1)[1].split("-")[0])
+        self.prompts.append(prompt)
         if mode == "read":
             ok = self.reviews.pop(0) if self.reviews else True
             body = {"approve": ok, "issues": [] if ok else ["changes the result in a.sql:1"]}
         else:
             if self.edit:
                 (self.project / "a.sql").write_text(f"select {100 + len(self.calls)}\n")
-            body = {"status": self.status, "summary": "did a thing"}
+            body = {"status": self.status, "summary": "did a thing", "applies_to": self.applies_to}
         return AgentResult(text=json.dumps(body), exit_code=0, seconds=0.1)
 
 
@@ -300,3 +305,180 @@ def test_changes_that_predate_the_run_are_never_touched(tmp_path):
     assert (tmp_path / "mine.txt").read_text() == "uncommitted, not ours\n"  # not rolled back
     attempt(bench, TASK, lambda: CheckResult(True))
     assert "mine.txt" in bench.git.changed_files()  # not committed either
+
+
+# --- decisions: an answer reviewed once covers every problem of its kind ------------------------------------------
+
+
+def _udf_task(file: str, fn: str = "udfs.title_case", code: str = "dbt0209") -> Task:
+    msg = f"Function `proj`.{fn} not found"
+    return Task(
+        phase="static_analysis",
+        group=f"{code}:{file}",
+        problems=f"- [{code}] at {file}:\n  {msg}",
+        goal="Fix it.",
+        items=[(code, msg)],
+    )
+
+
+def test_norm_code_treats_spellings_alike():
+    assert norm_code("dbt0209") == norm_code("209") == norm_code("DBT209") == "209"
+    assert norm_code("dbt1060") != norm_code("209")
+
+
+def test_scoped_needs_human_is_reviewed_then_reused_without_agent_calls(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[True, True], status="needs_human", edit=False, applies_to={"code": "209", "match": "udfs."}
+    )
+    bench = _bench(tmp_path, agent)
+    first = attempt(bench, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    assert first.blocked
+    assert agent.calls == ["implement", "review1.1", "review1.2"]
+    assert "every problem with error code 209" in agent.prompts[1]
+    [d] = bench.state.decisions
+    assert (d.status, d.code, d.match) == ("needs_human", "209", "udfs.")
+
+    second = attempt(bench, _udf_task("models/b.sql", fn="udfs.split_list"), lambda: CheckResult(True))
+    assert second.blocked and "same answer as D1" in second.blocked
+    assert agent.calls == ["implement", "review1.1", "review1.2"]  # no new call
+    assert d.covered == ["dbt0209:models/b.sql"]
+    assert "dbt0209:models/b.sql" in bench.state.blocked
+    assert "b.sql" not in bench.state.attempts
+
+
+def test_decision_does_not_cover_other_text_or_codes(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[True] * 10, status="needs_human", edit=False, applies_to={"code": "209", "match": "udfs."}
+    )
+    bench = _bench(tmp_path, agent)
+    attempt(bench, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    d = bench.state.decisions[0]
+    assert not covers(d, _udf_task("models/c.sql", fn="other.fn"))
+    assert not covers(d, _udf_task("models/c.sql", code="dbt0415"))
+    assert covers(d, _udf_task("models/c.sql", code="209"))
+
+
+def test_rejected_scope_blocks_only_this_problem(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[False, True], status="needs_human", edit=False, applies_to={"code": "209", "match": None}
+    )
+    bench = _bench(tmp_path, agent)
+    outcome = attempt(bench, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    assert outcome.blocked
+    assert bench.state.decisions == []
+    assert agent.calls == ["implement", "review1.1", "review1.2"]
+
+
+def test_scope_that_does_not_fit_the_problem_is_ignored_without_review(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[], status="needs_human", edit=False, applies_to={"code": "209", "match": "not there"}
+    )
+    bench = _bench(tmp_path, agent)
+    attempt(bench, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    assert agent.calls == ["implement"]
+    assert bench.state.decisions == []
+    wrong_code = ScriptedAgent(tmp_path, reviews=[], status="needs_human", edit=False, applies_to={"code": "dbt1060"})
+    (tmp_path / "x").mkdir()
+    bench2 = _bench(tmp_path / "x", wrong_code)
+    attempt(bench2, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    assert bench2.state.decisions == []
+
+
+def _verify_task(uid: str, text: str, phase: str = "verify") -> Task:
+    return Task(phase=phase, group=f"verify:{uid}", problems=f"Node {uid} is different.\n{text}", goal="Explain.")
+
+
+def test_expected_verify_answer_is_reused_only_in_verify_phases(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[True, True], status="expected", edit=False, applies_to={"match": "_loaded_at_col"}
+    )
+    bench = _bench(tmp_path, agent)
+    attempt(bench, _verify_task("model.p.a", "+ _loaded_at_col,"), lambda: CheckResult(True))
+    [d] = bench.state.decisions
+    assert d.status == "expected"
+    later = attempt(
+        bench, _verify_task("model.p.b", "- _loaded_at_col", "final_verify"), lambda: CheckResult(True)
+    )
+    assert later.status == "expected"
+    assert "same answer as D1" in bench.state.accepted_differences["verify:model.p.b"]
+    assert agent.calls == ["implement", "review1.1", "review1.2"]
+    compile_task = Task(phase="static_analysis", group="x", problems="_loaded_at_col", goal="")
+    assert not covers(d, compile_task)
+
+
+def test_expected_verify_answer_needs_a_match(tmp_path):
+    agent = ScriptedAgent(tmp_path, reviews=[True, True], status="expected", edit=False, applies_to={"code": "209"})
+    bench = _bench(tmp_path, agent)
+    attempt(bench, _verify_task("model.p.a", "diff"), lambda: CheckResult(True))
+    assert bench.state.decisions == []
+
+
+def test_later_prompts_carry_earlier_answers(tmp_path):
+    agent = ScriptedAgent(tmp_path, reviews=[], status="needs_human", edit=False)
+    bench = _bench(tmp_path, agent)
+    attempt(bench, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    attempt(bench, _udf_task("models/b.sql", code="dbt0415"), lambda: CheckResult(True))
+    assert "Earlier answers in this run" not in agent.prompts[0]
+    assert "dbt0209:models/a.sql: did a thing" in agent.prompts[1]
+
+
+def test_report_lists_decisions_and_what_they_covered(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[True, True], status="needs_human", edit=False, applies_to={"code": "209", "match": "udfs."}
+    )
+    bench = _bench(tmp_path, agent)
+    attempt(bench, _udf_task("models/a.sql"), lambda: CheckResult(True))
+    attempt(bench, _udf_task("models/b.sql"), lambda: CheckResult(True))
+    text = render(bench.state, None)
+    assert "## Answers reused across problems" in text
+    assert "**D1** (needs_human, covers code 209 and `udfs.`" in text
+    assert "  - also dbt0209:models/b.sql" in text
+
+
+def test_compile_loop_answers_a_whole_kind_after_one_agent_task_and_one_compile(tmp_path):
+    agent = ScriptedAgent(
+        tmp_path, reviews=[True, True], status="needs_human", edit=False, applies_to={"code": "209", "match": "udfs."}
+    )
+    bench = _bench(tmp_path, agent)
+    v = DbtCommand("dbt", tmp_path)
+    pipe = Pipeline(bench, v, v, [])
+    problems = [
+        Problem("dbt0209", "E", f"Function `p`.udfs.f{i} not found --> models/m{i}.sql:1", f"models/m{i}.sql", 1)
+        for i in range(4)
+    ]
+    compiles = []
+
+    def fake(static_analysis):
+        compiles.append(static_analysis)
+        return problems
+
+    pipe.v2_problems = fake  # type: ignore[method-assign]
+    pipe.compile_loop("static_analysis", 4, "strict", "Fix it.")
+    assert compiles == ["strict"]
+    assert agent.calls == ["implement", "review1.1", "review1.2"]
+    assert len(bench.state.blocked) == 4
+    assert len(bench.state.decisions[0].covered) == 3
+
+
+def test_verify_steps_down_static_analysis_when_v2_cannot_compile_at_the_goal(tmp_path):
+    bench = _bench(tmp_path, ScriptedAgent(tmp_path, reviews=[]))
+    v = DbtCommand("dbt", tmp_path)
+    pipe = Pipeline(bench, v, v, [])
+    tried = []
+
+    def fake(label, static_analysis):
+        tried.append(static_analysis)
+        if static_analysis != "off":
+            raise VerifyCompileFailed("dbt0209")
+        return "report"
+
+    pipe.run_verify = fake  # type: ignore[method-assign]
+    assert pipe._verify_at_best_level("x", "strict") == ("report", "off")
+    assert tried == ["strict", "baseline", "off"]
+
+    def never(label, static_analysis):
+        raise VerifyCompileFailed("broken")
+
+    pipe.run_verify = never  # type: ignore[method-assign]
+    with pytest.raises(VerifyCompileFailed):
+        pipe._verify_at_best_level("x", "strict")

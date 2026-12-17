@@ -12,6 +12,7 @@ OUTCOMES = {
     "done": "Done: dbt v2 compiles the dev target and every compiled node matches dbt v1 or was explained.",
     "blocked": "Finished with items set aside for a person (below). Everything else is committed.",
     "paused": "Paused after the dbt v1-compatible fixes (staged mode). Merge that branch, then rerun to continue.",
+    "error": "Stopped by an error (see progress.log). Everything committed so far stays; rerun to resume.",
 }
 
 
@@ -45,6 +46,23 @@ def render(state: State, verify: Optional[Report], brief: bool = False) -> str:
         lines += ["## Needs a person", ""]
         for b in state.blocked.values():
             lines.append(f"- **{b.group}** ({b.phase}): {b.reason}")
+        lines.append("")
+
+    if state.decisions:
+        saved = sum(len(d.covered) for d in state.decisions)
+        lines += [
+            "## Answers reused across problems",
+            "",
+            f"Each was checked by reviewers once, then applied to {saved} more problem(s) without asking an agent "
+            "again. If one is wrong, every problem it covers is wrong the same way.",
+            "",
+        ]
+        for d in state.decisions:
+            scope = " and ".join(
+                x for x in (f"code {d.code}" if d.code else "", f"`{d.match}`" if d.match else "") if x
+            )
+            lines.append(f"- **{d.id}** ({d.status}, covers {scope}; first for {d.source_group}): {d.reason}")
+            lines += [f"  - also {g}" for g in d.covered]
         lines.append("")
 
     if state.upstream_issues:

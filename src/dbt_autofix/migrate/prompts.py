@@ -31,7 +31,14 @@ Rules (the orchestrator enforces these; breaking one throws your change away):
 REPLY_FORMAT = """\
 When you are done, end your reply with one JSON object and nothing after it:
 {"status": "fixed" | "needs_human" | "upstream_bug" | "expected", "summary": "<one or two sentences>",
- "issue_url": "<dbt issue URL, upstream_bug only, or null>"}
+ "issue_url": "<dbt issue URL, upstream_bug only, or null>",
+ "applies_to": {"code": "<error code, or null>", "match": "<text, or null>"} | null}
+
+applies_to is for "needs_human" and "expected" only. If your answer is really about a whole kind of problem and
+would be the same for every other problem with that error code whose text contains `match` (for example the
+name of a function or macro that causes all of them), say so: the run then answers those the same way without
+asking again, and lists them for the person. `match` must appear word for word in the problem text above. Give
+null if you are not sure the answer carries over; a wrong scope sends fixable problems to a person.
 """
 
 REVIEW_FORMAT = """\
@@ -57,6 +64,18 @@ def guides() -> str:
         return ""
     parts = [f"### {p.stem}\n{p.read_text().strip()}" for p in sorted(folder.glob("*.md")) if p.name != "README.md"]
     return "Known fixes (follow these when they apply):\n\n" + "\n\n".join(parts) if parts else ""
+
+
+def decisions(answers: list[tuple[str, str]]) -> str:
+    """Earlier reviewed answers in this run, so an agent reuses them instead of working them out again."""
+
+    if not answers:
+        return ""
+    listed = "\n".join(f"- {group}: {reason}" for group, reason in answers)
+    return (
+        "Earlier answers in this run, each checked by reviewers. If one already answers your problem, reuse it "
+        f"rather than investigating again:\n{listed}\n"
+    )
 
 
 def implement(goal: str, problems: str, context: str = "") -> str:
@@ -100,6 +119,8 @@ Check, in order:
 4. Is it the smallest change that works? Anything unrelated?
 5. If it turns static analysis off for a node, is that really a dbt v2 bug rather than a project problem it should fix?
 6. If it claims a v1/v2 difference is expected, is the explanation actually true?
+7. If it says the same answer applies to other problems too, is that scope right: would every problem it covers
+   really get the same answer? Reject a scope that is wider than the reason supports.
 
 {RULES}
 {REVIEW_FORMAT}"""

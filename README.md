@@ -162,6 +162,12 @@ Each phase repeats the same loop for every group of problems (same error code in
 5. only then it commits just those files. Otherwise it rolls back, retries, and after `--max-attempts` sets the
    group aside for a person and moves on.
 
+No agent pays to work out the same answer twice. When an agent says a problem needs a person, or a v1/v2 difference
+is expected, and that the answer holds for a whole kind of problem (an error code, a text such as a function name,
+or both), the reviewers check that scope too. Every later problem it covers then gets the same answer without an
+agent call, and the report lists each such answer with everything it covered. Later prompts also carry the answers
+so far.
+
 Verify compares the migrated project on v2 with the **original** project on v1 (compiled once before any change), so
 a fix that changes what a model computes is caught. The agent must then fix it or explain why it is expected, and
 the reviewers must agree.

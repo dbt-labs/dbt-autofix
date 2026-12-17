@@ -286,14 +286,25 @@ def migrate(
             "compile", run_dir / "dbt" / "v2-off", [*dev_args, "--static-analysis", "off"], label="v2-compile-off"
         )
         groups = {p.group for p in v2_probe.problems}
+        found = f"static analysis off: {len(v2_probe.problems)} problems in {len(groups)} groups"
+        goal = state.answers.static_analysis_goal
+        if goal != "off":
+            sa_probe = v2_dbt.run(
+                "compile", run_dir / "dbt" / f"v2-{goal}", [*dev_args, "--static-analysis", goal], label=f"v2-{goal}"
+            )
+            sa_groups = {p.group for p in sa_probe.problems}
+            groups |= sa_groups
+            found += f"; static analysis {goal}: {len(sa_probe.problems)} problems in {len(sa_groups)} groups"
         per_attempt = baseline.wall_seconds + v2_probe.seconds
         calls = max(len(groups), 1) * CALLS_PER_GROUP
         console.print(
-            f"\nFirst look: dbt v2 reports {len(v2_probe.problems)} problems in {len(groups)} groups before any fix "
-            f"(more usually appear as earlier ones are fixed, and static analysis adds its own).\n"
-            f"Estimate: at least ~{calls} agent calls for this phase alone, each fix checked by a v1 and a v2 compile "
-            f"(~{per_attempt:.0f}s per check). The run logs real time, calls and, when the agent reports it, cost.\n"
-            f"This can be expensive on a large project. Progress: {run_dir / 'progress.log'}"
+            f"\nFirst look, before any fix: dbt v2 reports {found}. More usually appear as earlier ones are fixed, "
+            "and verify adds a task per node that compiles differently.\n"
+            f"Estimate: at least ~{calls} agent calls ({CALLS_PER_GROUP} per group: implement, two reviewers, fixer, "
+            f"retries), each fix checked by a v1 and a v2 compile (~{per_attempt:.0f}s per check). Answers that cover "
+            "a whole kind of problem are reused, so groups with the same cause cost less. The run logs real time, "
+            f"calls and, when the agent reports it, cost.\nThis can be expensive on a large project. "
+            f"Progress: {run_dir / 'progress.log'}"
         )
         if not yes and not typer.confirm("Start? After this the run needs no one until it is done.", default=True):
             raise typer.Exit(0)
@@ -305,6 +316,13 @@ def migrate(
         progress.log("interrupted; rerun `dbt-autofix migrate` to resume")
         bench.git.discard(bench.changed())
         raise typer.Exit(130) from None
+    except Exception as e:  # leave a trail: state, log and report say how it ended
+        progress.log(f"stopped by an error: {e!r}; rerun `dbt-autofix migrate` to resume")
+        bench.git.discard(bench.changed())
+        state.outcome = "error"
+        state.save(state_path)
+        console.print(f"Stopped by an error: {e}\nReport: {write(state, pipeline.last_verify, run_dir)}")
+        raise
     state.outcome = outcome
 
     state.finished = now()
