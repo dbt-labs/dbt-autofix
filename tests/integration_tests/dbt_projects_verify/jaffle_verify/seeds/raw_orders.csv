@@ -1,0 +1,4 @@
+id,user_id,order_date,status,amount
+1,1,2018-01-01,returned,10
+2,3,2018-01-02,completed,20
+3,1,2018-01-04,completed,5

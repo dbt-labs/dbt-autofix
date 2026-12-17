@@ -1,0 +1,13 @@
+name: jaffle_verify
+version: "1.0.0"
+config-version: 2
+profile: jaffle_verify
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+models:
+  jaffle_verify:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

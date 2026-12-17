@@ -1,0 +1,13 @@
+jaffle_verify:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('JAFFLE_VERIFY_DB', 'jaffle_verify.duckdb') }}"
+      schema: dev
+      threads: 1
+    prod:
+      type: duckdb
+      path: "{{ env_var('JAFFLE_VERIFY_DB', 'jaffle_verify.duckdb') }}"
+      schema: prod
+      threads: 1

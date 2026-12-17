@@ -138,6 +138,63 @@ Running with `--dry-run`/`d` will output what changes would have been triggered 
 
 Running with `--behavior-changes` will run the _subset_ of fixes that would resolve deprecations that require a behavior change. Refer to the coverage tables above to determine which deprecations require behavior changes.
 
+### `verify` - check that v2 compiles the same SQL as v1
+
+`dbt-autofix verify run` compiles the project on dbt v1 and on dbt v2, then classifies every node:
+
+| Verdict | Meaning | What to do |
+|---|---|---|
+| `identical` | Same SQL after masking run-specific values (timestamps, UUIDs), or only whitespace/comments differ | Nothing |
+| `semantically_same` | Text differs, but the normalized syntax trees match (quoting, identifier case, keyword case, simplification, and float spelling like `5.8e-05` vs `0.000058` where both have the same type) | Flag: may be worth a look |
+| `different` | Not shown to be equivalent, a build setting changed (materialization, relation, hooks, grants...), the node is missing or disabled in v2, or the output columns differ | Escalate to a person |
+| `unverifiable` | Could not be compared, for example SQL that does not parse in the adapter's dialect | Escalate to a person |
+
+A parse failure never makes a node look the same. Gaps in dialect support make the tool cautious, not wrong.
+
+Checks, cheapest first:
+
+1. **Compile** both engines against the same target into separate folders, timing each (wall time, peak memory).
+2. **Manifest**: relation name, database/schema/alias, materialization, incremental settings, hooks, grants,
+   contracts, snapshot settings, warehouse layout settings, dependencies, and nodes missing or disabled in v2.
+3. **SQL**: mask, compare bytes, compare token streams, then compare canonical [sqlglot](https://github.com/tobymao/sqlglot)
+   syntax trees in the adapter's dialect.
+4. **Output schema (optional, `--probe`)**: ask the warehouse which columns and types each changed query returns,
+   through your own dbt v2 and profile. It runs the query dbt uses to enforce model contracts
+   (`select * from (...) where false limit 0`), so it works on every adapter and reads no rows, but it does connect,
+   and some warehouses wake compute for it. Upstream tables must exist in the target.
+
+When many nodes share one change, the report names it once as a **systematic difference** before listing nodes:
+for example every schema gaining a suffix from an environment variable only one engine sets, or v2 reading upstream
+tables from another schema with otherwise identical SQL (usually deferral or dbt State; compile with
+`--v2-arg=--no-manage-state` to compare like for like). Escalated nodes whose SQL differs only in table locations
+are labelled `only_table_locations_differ`.
+
+It also flags nodes whose SQL depends on the target or environment (`target.name`, `env_var(...)`, including through
+the project's own macros). A dev-vs-dev compile cannot check their prod-only branches.
+
+```bash
+# Same dev target on both engines (the default check)
+dbt-autofix verify run \
+  --v1-cmd "uvx --from 'dbt-core~=1.10.0' --with 'dbt-duckdb~=1.10.0' --with 'duckdb<2' dbt" \
+  --v2-cmd dbt \
+  --project-dir . --target dev
+
+# Prod on v1 against dev on v2: compile v1 with the prod target and rewrite prod names to dev names first
+dbt-autofix verify run --v1-cmd ".venv/bin/dbt" --v1-target prod --target dev --replace analytics_prod=analytics_dev
+
+# Compare target folders you already have
+dbt-autofix verify compare path/to/v1/target path/to/v2/target --probe -p . --target dev
+```
+
+Output goes to `<project>/target/dbt_autofix_verify/<timestamp>/` unless `--out` is given:
+
+- `progress.log`: timestamped progress with done/total, so a long run can be checked from outside
+- `report.json`: every node's verdict and reasons, for agents
+- `report.md`: a summary for a pull request description
+- `v1/`, `v2/`: each engine's compile output, log and timing
+
+Exit codes: `0` nothing needs review, `3` some nodes need review, `2` a compile failed.
+
 ### `dbt-migrate-1x` - deterministic dbt 1.x migrations
 
 `dbt-migrate-1x` applies a set of **deterministic** fixes for changes introduced _between dbt 1.x minor versions_, spanning 1.3 up to the latest dbt 1.x (currently 1.12). Unlike `deprecations`, this is **not** related to Fusion or the v1.10 deprecations — it runs **only** the 1.x rules below and never fetches the Fusion JSON schema, so it needs no network access. Use it when you are still on dbt 1.x and moving across minor versions.

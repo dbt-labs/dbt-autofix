@@ -1,0 +1,8 @@
+version: 2
+models:
+  - name: customers
+    columns:
+      - name: customer_id
+        data_tests:
+          - unique
+          - not_null

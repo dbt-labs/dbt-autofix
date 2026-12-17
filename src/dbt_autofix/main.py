@@ -21,6 +21,7 @@ from dbt_autofix.package_upgrade import (
 from dbt_autofix.packages.dbt_package_file import DbtPackageFile
 from dbt_autofix.refactor import apply_changesets, changeset_all_files, load_dbtignore
 from dbt_autofix.retrieve_schemas import SchemaSpecs
+from dbt_autofix.verify.cli import app as verify_app
 
 console = Console()
 error_console = Console(stderr=True)
@@ -217,6 +218,13 @@ def jobs(
         json_output,
         behavior_change,
     )
+
+
+app.add_typer(
+    verify_app,
+    name="verify",
+    help="Compare the project compiled on dbt v1 and dbt v2: identical, semantically the same, or different.",
+)
 
 
 @app.command(hidden=True)

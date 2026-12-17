@@ -1,0 +1,7 @@
+target/
+logs/
+*.duckdb
+*.duckdb.wal
+dbt_packages/
+.user.yml
+dbt_internal_packages/
