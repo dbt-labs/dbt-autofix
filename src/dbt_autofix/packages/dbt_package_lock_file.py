@@ -6,7 +6,7 @@ import yaml
 from dbt_fusion_package_tools.dbt_package_version import DbtPackageVersion
 from rich.console import Console
 
-console = Console()
+console = Console(stderr=True)
 
 
 def load_yaml_from_package_lock_file_path(package_lock_yml_path: Path) -> Optional[dict[Any, Any]]:

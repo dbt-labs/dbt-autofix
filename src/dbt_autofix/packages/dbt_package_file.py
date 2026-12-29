@@ -15,7 +15,7 @@ from rich.console import Console
 from dbt_autofix.packages.dbt_package_lock_file import DbtPackageLockFile
 from dbt_autofix.refactors.yml import load_yaml
 
-console = Console()
+console = Console(stderr=True)
 
 
 VALID_PACKAGE_YML_NAMES: set[str] = set(["packages.yml", "dependencies.yml"])
