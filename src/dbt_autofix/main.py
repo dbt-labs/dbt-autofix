@@ -74,7 +74,8 @@ def upgrade_packages(
         error_console.print("[red]-- The directory specified in --path does not exist --[/red]")
         return
 
-    console.print(f"[green]Identifying packages with available upgrades in {path}[/green]\n")
+    if not json_output:
+        console.print(f"[green]Identifying packages with available upgrades in {path}[/green]\n")
     try:
         deps_file: Optional[DbtPackageFile] = generate_package_dependencies(path)
         if not deps_file:

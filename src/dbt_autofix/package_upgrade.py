@@ -171,7 +171,7 @@ def generate_package_dependencies(root_dir: Path) -> Optional[DbtPackageFile]:
     package_lock_path: Path = root_dir / "package-lock.yml"
     package_lock_yml: Optional[dict[Any, Any]] = load_yaml_from_package_lock_file_path(package_lock_path)
     if not package_lock_yml:
-        console.log(
+        error_console.log(
             f"package-lock.yml not found in {root_dir}. For the most accurate results, please run dbt deps and generate a lock file. Proceeding anyway"
         )
     else:

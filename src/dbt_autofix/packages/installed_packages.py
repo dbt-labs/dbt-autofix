@@ -8,7 +8,7 @@ from rich.console import Console
 
 from dbt_autofix.refactors.yml import load_yaml
 
-console = Console()
+console = Console(stderr=True)
 
 # Helper functions to find currently installed packages
 # and construct DbtPackageVersions from the package's dbt_project.yml
